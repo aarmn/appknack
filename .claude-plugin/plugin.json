@@ -1,0 +1,10 @@
+{
+  "name": "appknack",
+  "version": "0.1.0",
+  "description": "A pipeline skill for making apps, CLIs and plugins: brief → stack → architecture → system integration → build loop → just-based release with GitHub CI → publish everywhere → README.",
+  "author": { "name": "AARMN The Limitless", "url": "https://github.com/aarmn" },
+  "homepage": "https://github.com/aarmn/appknack",
+  "repository": "https://github.com/aarmn/appknack",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["skill", "release", "packaging", "justfile", "readme", "ci", "pipeline"]
+}

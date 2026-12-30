@@ -1,0 +1,12 @@
+{
+  "name": "appknack",
+  "owner": { "name": "AARMN The Limitless", "url": "https://github.com/aarmn" },
+  "plugins": [
+    {
+      "name": "appknack",
+      "source": "./",
+      "description": "Pipeline skill for making and shipping apps, CLIs and plugins.",
+      "version": "0.1.0"
+    }
+  ]
+}

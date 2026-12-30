@@ -1,0 +1,211 @@
+# APP tasks. `just` lists them.
+#
+#   just check                 format check, lint, types, tests (CI runs this too)
+#   just commit "msg"          fmt + check, commit everything, push
+#   just release X.Y.Z ["msg"] commit pending → preflight → check → bump → nix → tag + push
+#                              (CI then builds every platform and publishes the GitHub release)
+#   just packages              after CI: point package manifests at what GitHub serves
+#
+# Every step is its own recipe, so a failed release resumes from the step that failed.
+# Steps that need an outside account (AUR, stores) can be switched off: drop them from `packages`
+# and note why in TODO.md.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set windows-shell := ["pwsh", "-NoLogo", "-Command"]
+set positional-arguments
+
+app := "APP"
+repo := "OWNER/REPO"
+
+default:
+    @just --list --unsorted
+
+# ---- language section: keep one, delete the others ------------------------------------------
+
+# Rust
+version:
+    @sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1
+fmt:
+    cargo fmt --all
+check:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+dev *args:
+    cargo run -- "$@"
+dist target="":
+    ./scripts/package.sh {{target}}
+_bump-manifest v:
+    sed -i '0,/^version = ".*"/s//version = "{{v}}"/' Cargo.toml
+    cargo update --workspace -q
+
+# TypeScript on Bun
+# version:
+#     @bun -e 'console.log(require("./package.json").version)'
+# fmt:
+#     bunx biome format --write .
+# check:
+#     bunx biome check .
+#     bunx tsc --noEmit -p .
+#     bun test
+# dev *args:
+#     bun run src/cli.ts "$@"
+# dist target="":
+#     bun build src/cli.ts --compile --minify {{ if target != "" { "--target=bun-" + target } else { "" } }} --outfile dist/{{app}}
+# _bump-manifest v:
+#     bun -e 'const f="package.json",p=await Bun.file(f).json();p.version="{{v}}";await Bun.write(f,JSON.stringify(p,null,2)+"\n")'
+
+# Python (uv, ruff, ty)
+# version:
+#     @uv version --short
+# fmt:
+#     uv run ruff format . && uv run ruff check --fix .
+# check:
+#     uv run ruff format --check .
+#     uv run ruff check .
+#     uv run ty check
+#     uv run pytest
+# dev *args:
+#     uv run {{app}} "$@"
+# dist target="":
+#     uv build
+# _bump-manifest v:
+#     uv version {{v}}
+
+# ---- commit ------------------------------------------------------------------------------------
+
+# Format, check, commit all changes and push
+commit msg: _on-main
+    just fmt
+    just check
+    git add -A
+    git commit -m "$1"
+    git push origin main
+
+# ---- release -----------------------------------------------------------------------------------
+
+# Full release (pending changes are committed first with "msg")
+release new_version msg="": _on-main (_commit-pending msg) (_preflight new_version) check (bump new_version) nix tag-push
+    @echo "✔ v{{new_version}} tagged; CI is building it: gh run watch \$(gh run list -w release -L1 --json databaseId -q '.[0].databaseId')"
+    @echo "  then: just packages"
+
+# Bump the version in the manifest, the lockfile and explicit vX.Y.Z strings in the README
+bump new_version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    old=$(just version)
+    [ "$old" = "{{new_version}}" ] && { echo "already at {{new_version}}"; exit 0; }
+    just _bump-manifest {{new_version}}
+    # Only explicit tags like v1.2.3 are rewritten, never bare numbers.
+    sed -i "s/\bv${old//./\\.}\b/v{{new_version}}/g" README.md
+    echo "version $old → {{new_version}}"
+
+# Build the Nix package (skipped where there is no usable Nix store)
+nix:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    nixx() { nix --extra-experimental-features 'nix-command flakes' "$@"; }
+    nixx store info >/dev/null 2>&1 || { echo "⚠ nix: no usable store here, skipping"; exit 0; }
+    nixx flake update
+    nixx build --no-link .#default
+    echo "✔ nix build ok"
+
+# Commit the bump, tag vX.Y.Z (annotated) and push both
+tag-push:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v=$(just version)
+    git add -A
+    git diff --cached --quiet || git commit -m "Release v$v"
+    git rev-parse -q --verify "refs/tags/v$v" >/dev/null || git tag -a "v$v" -m "{{app}} v$v"
+    git push origin main
+    git push origin "v$v"
+
+# Without CI: build this platform and publish the release from here
+release-local:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v=$(just version)
+    just dist
+    "dist/{{app}}" --version | grep -q "$v" || { echo "✘ built binary doesn't report $v"; exit 1; }
+    prev=$(git describe --tags --abbrev=0 "v$v^" 2>/dev/null || true)
+    notes=$(mktemp)
+    { echo "### Changes"; git log --no-merges --format='- %s' ${prev:+$prev..}"v$v" | grep -v '^- Release v'; } > "$notes"
+    gh release view "v$v" >/dev/null 2>&1 || gh release create "v$v" --title "{{app}} v$v" --notes-file "$notes"
+    gh release upload "v$v" dist/*.tar.gz dist/*.zip dist/SHA256SUMS --clobber 2>/dev/null || true
+
+# ---- packages (after the GitHub release exists) ---------------------------------------------
+
+# Update every package manifest with checksums of the files GitHub actually serves
+packages: pkg-arch pkg-scoop pkg-nix
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git add packaging flake.nix
+    git diff --cached --quiet && { echo "manifests unchanged"; exit 0; }
+    git commit -m "Packaging: $(just version)"
+    git push origin main
+
+_sum url:
+    @curl -fsSL "{{url}}" | sha256sum | cut -d' ' -f1
+
+pkg-arch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v=$(just version); f=packaging/arch/PKGBUILD
+    [ -f "$f" ] || exit 0
+    sum=$(just _sum "https://github.com/{{repo}}/releases/download/v$v/{{app}}-$v-linux-x64.tar.gz")
+    old=$(sed -n 's/^pkgver=//p' "$f")
+    sed -i "s/^pkgver=.*/pkgver=$v/; s/^sha256sums_x86_64=.*/sha256sums_x86_64=('$sum')/" "$f"
+    [ "$old" != "$v" ] && sed -i "s/^pkgrel=.*/pkgrel=1/" "$f"
+    command -v makepkg >/dev/null && (cd packaging/arch && makepkg --printsrcinfo > .SRCINFO) || true
+
+pkg-scoop:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v=$(just version); f=packaging/scoop/{{app}}.json
+    [ -f "$f" ] || exit 0
+    sum=$(just _sum "https://github.com/{{repo}}/releases/download/v$v/{{app}}-$v-windows-x64.zip")
+    tmp=$(mktemp); jq --arg v "$v" --arg h "$sum" '.version=$v | .architecture."64bit".hash=$h | .architecture."64bit".url |= sub("[0-9]+\\.[0-9]+\\.[0-9]+";$v;"g")' "$f" > "$tmp" && mv "$tmp" "$f"
+
+pkg-nix:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v nix >/dev/null || { echo "⚠ no nix: update flake.nix hashes by hand (nix hash convert)"; exit 0; }
+    v=$(just version)
+    for t in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+      u="https://github.com/{{repo}}/releases/download/v$v/{{app}}-$v-$t.tar.gz"
+      h=$(nix --extra-experimental-features nix-command store prefetch-file --json "$u" | jq -r .hash)
+      sed -i "s|\(\"$t\" = { hash = \)\"[^\"]*\"|\1\"$h\"|" flake.nix
+    done
+    sed -i "s/^\(\s*version = \)\"[^\"]*\";/\1\"$v\";/" flake.nix
+
+# Build the Arch package in a temp dir before publishing it
+aur-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    cp -r packaging/arch "$tmp/p" && (cd "$tmp/p" && makepkg -f --noconfirm) && echo "✔ PKGBUILD builds"
+
+# ---- guards ------------------------------------------------------------------------------------
+
+_on-main:
+    @[ "$(git branch --show-current)" = main ] || { echo "✘ not on main"; exit 1; }
+
+_commit-pending msg:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -z "$(git status --porcelain)" ] && exit 0
+    [ -n "$1" ] || { echo "✘ uncommitted changes: just release X.Y.Z \"what changed\""; exit 1; }
+    just fmt
+    git add -A
+    git commit -m "$1"
+
+_preflight new_version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "{{new_version}}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "✘ version must be X.Y.Z"; exit 1; }
+    git rev-parse -q --verify "refs/tags/v{{new_version}}" >/dev/null && { echo "✘ tag v{{new_version}} exists"; exit 1; }
+    for c in gh curl git; do command -v $c >/dev/null || { echo "✘ missing $c"; exit 1; }; done
+    gh auth status >/dev/null 2>&1 || { echo "✘ gh not logged in"; exit 1; }
+    git fetch -q origin main
+    git merge-base --is-ancestor origin/main HEAD || { echo "✘ main is behind origin/main"; exit 1; }

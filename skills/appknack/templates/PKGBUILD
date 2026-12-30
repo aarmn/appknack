@@ -1,0 +1,28 @@
+# Maintainer: OWNER
+# packaging/arch/PKGBUILD — prebuilt binary (APP-bin). `just pkg-arch` sets pkgver and checksums
+# from what GitHub serves; `just aur-test` builds it in a temp dir before publishing.
+pkgname=APP-bin
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="One-line description"
+arch=('x86_64' 'aarch64')
+url="https://github.com/OWNER/REPO"
+license=('MIT OR Apache-2.0')
+provides=('APP')
+conflicts=('APP')
+source_x86_64=("$url/releases/download/v$pkgver/APP-$pkgver-linux-x64.tar.gz")
+source_aarch64=("$url/releases/download/v$pkgver/APP-$pkgver-linux-arm64.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 APP "$pkgdir/usr/bin/APP"
+  [ -f share/applications/APP.desktop ] && install -Dm644 share/applications/APP.desktop "$pkgdir/usr/share/applications/APP.desktop"
+  [ -d share/icons ] && cp -r share/icons "$pkgdir/usr/share/"
+  [ -f share/systemd/user/APP.service ] && install -Dm644 share/systemd/user/APP.service "$pkgdir/usr/lib/systemd/user/APP.service"
+  [ -f completions/APP.bash ] && install -Dm644 completions/APP.bash "$pkgdir/usr/share/bash-completion/completions/APP"
+  [ -f completions/_APP ] && install -Dm644 completions/_APP "$pkgdir/usr/share/zsh/site-functions/_APP"
+  [ -f completions/APP.fish ] && install -Dm644 completions/APP.fish "$pkgdir/usr/share/fish/vendor_completions.d/APP.fish"
+  install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+}

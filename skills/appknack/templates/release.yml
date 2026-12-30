@@ -1,0 +1,72 @@
+# .github/workflows/release.yml — runs when `just release X.Y.Z` pushes a tag.
+# Builds every platform with `just dist`, attaches archives + SHA256SUMS to the GitHub release.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,    target: linux-x64,    rust: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: linux-arm64,  rust: aarch64-unknown-linux-gnu }
+          - { os: macos-13,         target: darwin-x64,   rust: x86_64-apple-darwin }
+          - { os: macos-latest,     target: darwin-arm64, rust: aarch64-apple-darwin }
+          - { os: windows-latest,   target: windows-x64,  rust: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.rust }}" }
+      # Bun cross-compiles from one runner: `just dist bun-<target>`; Python: `uv build` once.
+      - run: just dist ${{ matrix.rust }}
+        shell: bash
+      - name: Archive
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p out
+          # package.sh leaves the binary, completions, desktop file and icons in dist/APP-$v-<target>/
+          d="dist/APP-$v-${{ matrix.target }}"
+          if [ "${{ matrix.target }}" = windows-x64 ]; then (cd "$d" && 7z a -tzip "../../out/APP-$v-${{ matrix.target }}.zip" .) >/dev/null
+          else tar -C "$d" -czf "out/APP-$v-${{ matrix.target }}.tar.gz" .; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.target }}", path: out/ }
+
+  # Add installer jobs here as the project grows (they `needs: build`):
+  #   msi (windows-latest, WiX) · dmg (macos-latest, hdiutil) · deb/rpm (nfpm) · appimage · flatpak
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v4
+        with: { path: dl, merge-multiple: true }
+      - name: Checksums, notes, release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -e
+          (cd dl && sha256sum * > SHA256SUMS)
+          tag="$GITHUB_REF_NAME"
+          prev=$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)
+          {
+            echo "### Changes"
+            git log --no-merges --format='- %s' ${prev:+$prev..}"$tag" | grep -vE '^- (Release v|Packaging:)' || true
+            echo
+            echo "### Install"
+            echo '- `curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/install.sh | sh`'
+            echo '- `dra download --install --output ~/.local/bin OWNER/REPO`'
+            echo '- `nix run github:OWNER/REPO`'
+          } > notes.md
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "APP $tag" --notes-file notes.md
+          gh release upload "$tag" dl/* --clobber

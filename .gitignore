@@ -1,0 +1,47 @@
+# Copy to .gitignore. Lockfiles are committed on purpose.
+
+# build output
+/target/
+/dist/
+/build/
+/out/
+*.tsbuildinfo
+result
+result-*
+
+# dependencies and caches
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.zig-cache/
+zig-out/
+.coverage
+coverage/
+lcov.info
+
+# local state and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.claude/settings.local.json
+.direnv/
+
+# packaging scratch
+/.aur/
+packaging/**/pkg/
+packaging/**/src/
+*.pkg.tar.zst
+
+# editors and OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db

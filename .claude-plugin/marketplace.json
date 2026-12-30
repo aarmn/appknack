@@ -1,6 +1,10 @@
 {
   "name": "appknack",
-  "owner": { "name": "AARMN The Limitless", "url": "https://github.com/aarmn" },
+  "description": "appknack: an agent skill for making and shipping apps, CLIs and plugins the same way every time.",
+  "owner": {
+    "name": "AARMN The Limitless",
+    "url": "https://github.com/aarmn"
+  },
   "plugins": [
     {
       "name": "appknack",

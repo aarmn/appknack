@@ -1,4 +1,6 @@
-<h1 align="center">🧰 appknack</h1>
+<p align="center"><img src="assets/appknack.svg" width="96" alt=""></p>
+
+<h1 align="center">appknack</h1>
 
 <p align="center"><b>A knack for apps: one pipeline from "I have an idea" to "installed everywhere".</b><br>
 <sub>An agent skill, so your coding agent ships software the same way every time.</sub></p>
